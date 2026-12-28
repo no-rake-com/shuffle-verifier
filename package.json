@@ -1,0 +1,20 @@
+{
+  "name": "norake-browser-private-shuffle",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs",
+    "pretest": "npm run build",
+    "test": "node test/session.cjs && node test/board.cjs && node test/continuity.cjs && node test/canonical-proof.cjs && node test/runout-options.cjs && node test/proof-upgrade.cjs && node test/result-visibility.cjs && node test/prefetch.cjs"
+  },
+  "dependencies": {
+    "snarkjs": "0.7.6"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10"
+  },
+  "license": "GPL-3.0",
+  "overrides": {
+    "underscore": "1.13.8"
+  }
+}

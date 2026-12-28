@@ -1,0 +1,38 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
+const path=require('node:path');
+const source=fs.readFileSync(path.join(__dirname,'../dist/private-shuffle-v2.js'),'utf8');
+assert(source.includes('function showResult(result) {'),'built result handler missing');
+const elements=new Map(),timers=new Map();let timerId=0;
+const setTimer=(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;};
+const clearTimer=id=>timers.delete(id);
+const document={getElementById:id=>elements.get(id),createElement:()=>({style:{},children:[],setAttribute(name,value){this[name]=value;},appendChild(child){this.children.push(child);},set textContent(value){this.text=value;this.children=[];},get textContent(){return this.text;}}),body:{appendChild:el=>elements.set(el.id,el)}};
+const context={document,crypto:crypto.webcrypto,console,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,WebAssembly,structuredClone,btoa,atob,setInterval:()=>0,clearInterval,setTimeout:setTimer,clearTimeout:clearTimer,performance,navigator:{hardwareConcurrency:2}};
+context.window=context;context.self=context;
+vm.runInNewContext(source.replace('function showResult(result) {','window.__testShowResult=showResult; function showResult(result) {'),context);
+assert.equal(elements.size,0,'no result box before verification starts');
+for(const status of ['pending','deal_pending','shuffle_verified','rejected','unavailable','aborted']) {
+ context.__testShowResult({handId:'first',round:9,status});
+ assert.equal(elements.size,0,'non-success must not create a notice');
+}
+context.__testShowResult({handId:'first',round:9,status:'deal_verified'});
+const box=elements.get('nr-private-deal-verification');
+assert.equal(box.style.display,'block');assert.match(box.textContent,/Hand 9: your deal is verified/);
+assert.equal(timers.size,1);assert.equal([...timers.values()][0].ms,5000);
+context.__testShowResult({handId:'first',round:9,status:'deal_verified'});
+assert.equal(timers.size,1,'duplicate status must not reset the hide timer');
+[...timers.values()][0].fn();assert.equal(box.style.display,'none');
+context.__testShowResult({handId:'first',round:9,status:'deal_verified'});
+assert.equal(box.style.display,'none','expired notice must stay closed');
+context.__testShowResult({handId:'second',round:10,status:'deal_verified'});
+assert.equal(box.style.display,'block');
+const close=box.children.find(el=>el.type==='button');
+assert.equal(close.textContent,'\u00d7');assert.equal(close['aria-label'],'Close verification message');
+close.onclick();assert.equal(box.style.display,'none');assert.equal(timers.size,0);
+context.__testShowResult({handId:'second',round:10,status:'deal_verified'});
+assert.equal(box.style.display,'none','dismissed notice must stay closed');
+context.__testShowResult({handId:'third',round:11,status:'deal_verified'});
+context.__testShowResult({handId:'third',round:11,status:'rejected'});
+assert.equal(box.style.display,'none','later verification failure must remove stale success');
+assert.equal(timers.size,0);
+console.log('PASS: success-only notice, five-second expiry, accessible close button, duplicate suppression and stale success removal');

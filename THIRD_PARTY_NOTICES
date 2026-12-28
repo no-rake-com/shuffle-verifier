@@ -1,0 +1,9 @@
+Poseidon constants and reference permutation are derived from circomlibjs 0.1.7,
+by Jordi Baylina / iden3, under the GPL-3.0 license.
+Circom circuits use circomlib 2.0.5, GPL-3.0.
+Snarkjs 0.7.6 is GPL-3.0.
+The native co-groth16 and co-circom-types libraries are MIT OR Apache-2.0;
+the exact upstream commit and dependency licenses are retained in Cargo.lock.
+Upstream projects: https://github.com/iden3/circomlibjs,
+https://github.com/iden3/circomlib, https://github.com/iden3/snarkjs,
+https://github.com/TaceoLabs/co-snarks.

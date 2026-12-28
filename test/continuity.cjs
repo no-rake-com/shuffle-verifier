@@ -1,0 +1,57 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {ClientSession}=require('../session.cjs');
+const manifest={version:2,transcriptRevision:1,handId:'a'.repeat(32),tableId:'77',round:1,attempt:1,gameType:'nlh',seats:[0,2,5,7],dealer:0,burnCards:false};
+const packet={manifest,seat:0,serverCommitment:'1'};
+(async()=>{
+ const events=[],s=new ClientSession(async()=>true,r=>events.push(r));
+ const first=await s.commit(packet),random=s.hand.random;
+ assert.deepEqual(await s.commit(structuredClone(packet)),first);assert.equal(s.hand.random,random);
+ await assert.rejects(s.commit({...packet,serverCommitment:'2'}),/commitment_replaced/);
+ const next={...packet,manifest:{...manifest,round:2,attempt:2,handId:'b'.repeat(32)}};
+ await assert.rejects(s.commit(next),/unresolved/);
+ // Navigating through another table must not hide an unresolved preparation.
+ await s.commit({...packet,manifest:{...manifest,tableId:'other',handId:'c'.repeat(32)}});
+ await assert.rejects(s.commit(next),/unresolved/);
+ s.abort({handId:manifest.handId,reason:'participant_timeout'});
+ await s.commit(next);assert.equal(s.cancelledAttempts,1);assert.equal(events.at(-1).status,'pending');
+ assert.equal(events.find(e=>e.status==='aborted').reason,'participant_timeout');
+ const h=s.hand;h.playSeen=true;h.terminalSeen=true;
+ s.observeStatus(h,{state:'None',seats:[],cards:[]},0);assert(h.completed);
+ s.lastNow=()=>h.proofDue+1;s.checkDeadlines();assert.equal(events.at(-1).reason,'certificate_overdue');
+ await s.commit({...next,manifest:{...next.manifest,round:3,handId:'d'.repeat(32)}});
+ const freshEvents=[],fresh=new ClientSession(async()=>true,r=>freshEvents.push(r));
+ assert.equal((await fresh.certificate({handId:manifest.handId})).ok,false);assert.equal(freshEvents.at(-1).status,'unavailable');
+ let calls=0,release;const d=new ClientSession(()=>{calls++;return new Promise(r=>release=r);});
+ await d.commit(packet);d.transcript=async()=>({});
+ const cert={handId:manifest.handId,certificate:{}};
+ const one=d.certificate(cert),two=d.certificate(structuredClone(cert));await new Promise(r=>setImmediate(r));assert.equal(calls,1);release(true);
+ assert.equal((await one).ok,true);assert.equal((await two).ok,true);assert.equal((await d.certificate(cert)).ok,true);assert.equal(calls,1);
+ assert.equal((await d.certificate({...cert,certificate:{changed:true}})).ok,false);
+ for(const phase of ['before_showdown','before_reset','seat_left']){
+  const notices=[],r=new ClientSession(async()=>true,x=>notices.push(x));await r.commit(packet);
+  r.hand.playSeen=true;r.hand.terminalSeen=phase==='before_reset';
+  const old=r.hand,handlers=new Map();r.attach({on:(event,fn)=>handlers.set(event,fn)});
+  if(phase==='seat_left')r.interruptContinuity('seat_left');else handlers.get('disconnect')();
+  r.interruptContinuity();assert.equal(notices.filter(x=>x.status==='unavailable').length,1);
+  const [a,b]=await Promise.all([r.commit(next),r.commit(structuredClone(next))]);assert.deepEqual(a,b);
+  assert.equal(r.hands.get(manifest.handId),old);assert(old.continuityLost);assert(!old.completed);
+  r.transcript=async()=>({});await r.certificate({handId:manifest.handId,certificate:{}});
+  assert(old.verified);assert.equal(notices.at(-1).status,'unavailable','late proof does not erase missing continuity');
+ }
+ const missingResults=[],missing=new ClientSession(async()=>true,r=>missingResults.push(r));await missing.commit(packet);
+ assert.equal(missing.failure({handId:manifest.handId}).status,'unavailable');assert(!missing.hand.failed);assert.equal(missingResults.at(-1).status,'unavailable');
+ missing.transcript=async()=>({});await missing.certificate({handId:manifest.handId,certificate:{}});assert(missing.hand.verified,'late certificate remains checkable');
+ missing.reject(missing.hand,new Error('incorrect_deal'));missing.failure({handId:manifest.handId});assert.equal(missingResults.at(-1).status,'rejected','missing delivery cannot clear an actual failure');
+ const failures=[],broken=new ClientSession(async()=>false,x=>failures.push(x));await broken.commit(packet);broken.reject(broken.hand,new Error('incorrect_deal'));broken.interruptContinuity();assert.equal(failures.at(-1).status,'rejected');assert.equal(failures.at(-1).reason,'incorrect_deal');
+ const oldFailure=missing.hand;await assert.rejects(missing.commit(next),/unresolved/);
+ const ended={round:manifest.round,tableId:manifest.tableId,gameType:manifest.gameType,state:'Showdown',seats:Array.from({length:9},(_,i)=>({cards:manifest.seats.includes(i)?['?','?']:[],fold:i!==manifest.seats[0]})),cards:[]};
+ missing.observeStatus(oldFailure,ended,oldFailure.seat);assert(!oldFailure.completed,'undealt rejected preparation stays unresolved');
+ oldFailure.dealSeen=true;missing.observeStatus(oldFailure,{...ended,round:99},oldFailure.seat);missing.observeStatus(oldFailure,{...ended,state:'None'},oldFailure.seat);assert(!oldFailure.completed,'wrong-hand finish cannot release the guard');
+ missing.observeStatus(oldFailure,ended,oldFailure.seat);await assert.rejects(missing.commit(next),/unresolved/);
+ missing.observeStatus(oldFailure,{...ended,state:'None'},oldFailure.seat);assert(oldFailure.completed);
+ await missing.commit(next);assert.equal(missing.hand.manifest.round,2);assert.equal(missing.hands.get(manifest.handId),oldFailure);assert(oldFailure.failed);assert.equal(oldFailure.failureReason,'incorrect_deal');
+ console.log('PASS: a rejected hand remains unresolved until normal play ends; its retained failure does not block the next hand afterward');
+ console.log('PASS: interrupted observations and seat departure recover idempotently while preserving warnings and late-proof anchors');
+ console.log('PASS: retry contribution reuse, unresolved/new-table guards, explicit cancellation counts, completion, overdue proof, reload and concurrent duplicate certificates');
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,0 +1,26 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {ClientSession}=require('../session.cjs');
+const {manifestText}=require('../protocol.cjs');
+(async()=>{
+ const s=new ClientSession(async()=>true),signer=await s.signer();
+ const manifest={version:2,transcriptRevision:2,handId:'a'.repeat(32),tableId:'prefetch',tableName:'Prefetch',publicTable:'prefetch',runningId:'f'.repeat(32)+'-1',round:1,attempt:1,gameType:'nlh',seats:[0,2],contributors:[0],dealer:0,burnCards:false};
+ const packet=m=>({manifest:m,seat:0,serverCommitment:'1',signers:[{seat:0,publicKey:signer.publicKey}]});
+ const next={...manifest,handId:'b'.repeat(32),round:2,runningId:'f'.repeat(32)+'-2',attempt:2,previousHandId:manifest.handId};
+ await s.commit(packet(manifest));const current=s.hand;
+ await assert.rejects(s.commit(packet(next)),/invalid_previous_hand/,'cannot replace an undealt hand');
+ current.dealSeen=true;
+ await s.commit(packet(next));const future=s.hand;
+ assert.equal(s.requireHand({handId:manifest.handId}),current,'current observations still select the current hand');
+ assert.notEqual(manifestText(next),manifestText({...next,previousHandId:'c'.repeat(32)}),'proof transcript binds its predecessor');
+ assert.equal((await s.commit(packet(next))).hash,future.hash,'duplicate background request reuses entropy');
+ await assert.rejects(s.commit(packet({...next,handId:'c'.repeat(32)})),/hand_replayed_unresolved/,'only one successor');
+ await assert.rejects(s.commit(packet({...next,round:3,runningId:'f'.repeat(32)+'-3',handId:'d'.repeat(32)})),/invalid_previous_hand/,'cannot skip a round');
+ s.abort({handId:next.handId});assert(!current.failed,'cancelling future preparation leaves current verification intact');
+ await s.commit(packet({...next,handId:'e'.repeat(32),attempt:3}));
+ assert.equal(s.hand.manifest.round,2);
+ s.interruptContinuity();assert(current.continuityLost&&s.hand.continuityLost);
+ assert.equal((await s.capability({prefetchRevision:1})).prefetchRevision,1);
+ assert.equal(s.capability({}).prefetchRevision,undefined,'legacy capability unchanged');
+ console.log('PASS: one-hand lookahead, predecessor binding, duplicate entropy reuse, cancellation and disconnect isolation');
+})().catch(e=>{console.error(e);process.exitCode=1;});
